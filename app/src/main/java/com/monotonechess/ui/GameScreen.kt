@@ -30,11 +30,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.github.bhlangonijr.chesslib.Piece
 import com.github.bhlangonijr.chesslib.Side
@@ -54,7 +52,6 @@ fun GameScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var showNewGameDialog by remember { mutableStateOf(false) }
-    var showResignConfirmDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -138,7 +135,7 @@ fun GameScreen(
             CapturedPiecesStrip(capturedPieces = bottomCaptured)
         }
 
-        // Bottom Controls: Resign, Status text, and Undo
+        // Bottom Controls: Status text and Undo
         Column(modifier = Modifier.fillMaxWidth()) {
             HorizontalDivider(thickness = 1.dp, color = MonotoneColors.Divider)
             Spacer(modifier = Modifier.height(10.dp))
@@ -147,22 +144,15 @@ fun GameScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                MonotoneActionButton(
-                    text = "Resign",
-                    enabled = uiState.canResign,
-                    onClick = { showResignConfirmDialog = true }
-                )
-
                 Text(
                     text = uiState.statusText,
                     style = MaterialTheme.typography.titleMedium,
                     color = MonotoneColors.OnDarkPrimary,
-                    textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f)
-                        .padding(horizontal = 8.dp)
+                        .padding(end = 12.dp)
                 )
 
                 MonotoneActionButton(
@@ -172,17 +162,6 @@ fun GameScreen(
                 )
             }
         }
-    }
-
-    // Resign Confirmation Popup
-    if (showResignConfirmDialog) {
-        ResignConfirmDialog(
-            onConfirm = {
-                showResignConfirmDialog = false
-                viewModel.resignGame()
-            },
-            onDismiss = { showResignConfirmDialog = false }
-        )
     }
 
     // New Game Setup Popup (Difficulty Elo + Play As Color + Who Goes First)
@@ -248,74 +227,6 @@ private fun CapturedPiecesStrip(
                     platformStyle = PlatformTextStyle(includeFontPadding = false)
                 )
             )
-        }
-    }
-}
-
-@Composable
-private fun ResignConfirmDialog(
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    Dialog(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(MonotoneColors.DialogSurface)
-                .border(1.5.dp, MonotoneColors.DialogBorder, RoundedCornerShape(8.dp))
-                .padding(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = "Resign Game?",
-                style = MaterialTheme.typography.titleLarge,
-                color = MonotoneColors.OnDarkPrimary
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "Are you sure you want to resign?",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MonotoneColors.OnDarkSecondary,
-                textAlign = TextAlign.Center
-            )
-            Spacer(modifier = Modifier.height(20.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(6.dp))
-                        .border(1.dp, MonotoneColors.ControlBorder, RoundedCornerShape(6.dp))
-                        .background(MonotoneColors.AppBackground)
-                        .clickable { onDismiss() }
-                        .padding(vertical = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Cancel",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MonotoneColors.OnDarkPrimary
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(MonotoneColors.OnDarkPrimary)
-                        .clickable { onConfirm() }
-                        .padding(vertical = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Resign",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MonotoneColors.AppBackground
-                    )
-                }
-            }
         }
     }
 }

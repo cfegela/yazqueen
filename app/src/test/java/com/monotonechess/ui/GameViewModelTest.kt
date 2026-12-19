@@ -3,6 +3,8 @@ package com.monotonechess.ui
 import com.github.bhlangonijr.chesslib.Piece
 import com.github.bhlangonijr.chesslib.Side
 import com.github.bhlangonijr.chesslib.Square
+import com.monotonechess.audio.MoveSoundEffect
+import com.monotonechess.audio.MoveSoundPlayer
 import com.monotonechess.engine.ChessEngine
 import com.monotonechess.engine.DifficultyLevel
 import kotlinx.coroutines.Dispatchers
@@ -204,27 +206,81 @@ class GameViewModelTest {
         assertFalse(vm.uiState.value.canUndo)
     }
 
+    private class RecordingMoveSoundPlayer : MoveSoundPlayer {
+        val played = mutableListOf<MoveSoundEffect>()
+        override fun play(effect: MoveSoundEffect) {
+            played.add(effect)
+        }
+    }
+
     @Test
-    fun `resigning ends game, shows game over dialog, and disables resign and undo`() = runTest(testDispatcher) {
+    fun `piece moves play move sound for player and bot, while undo plays no sound`() = runTest(testDispatcher) {
+        val recorder = RecordingMoveSoundPlayer()
         val vm = GameViewModel(
             engine = ChessEngine(),
+            soundPlayer = recorder,
             engineDispatcher = testDispatcher,
             enableHumanPacing = false,
             random = Random(42)
         )
         vm.setDifficulty(DifficultyLevel.ELO_400)
-        assertTrue(vm.uiState.value.canResign)
 
         vm.onSquareTap(Square.E2)
         vm.onSquareTap(Square.E4)
+        assertEquals(listOf(MoveSoundEffect.MOVE), recorder.played)
+
         advanceUntilIdle()
+        assertEquals(2, recorder.played.size)
+        assertEquals(MoveSoundEffect.MOVE, recorder.played[1])
 
-        vm.resignGame()
+        vm.undoLastTurn()
+        assertEquals(2, recorder.played.size)
+    }
 
-        assertEquals(GameStatus.Resigned(Side.BLACK), vm.uiState.value.status)
-        assertEquals("Resigned — Black wins", vm.uiState.value.statusText)
-        assertTrue(vm.uiState.value.showGameOverDialog)
-        assertFalse(vm.uiState.value.canResign)
-        assertFalse(vm.uiState.value.canUndo)
+    @Test
+    fun `captures, castling, promotion, and check play distinct move sound effects`() = runTest(testDispatcher) {
+        val recorder = RecordingMoveSoundPlayer()
+        val vm = GameViewModel(
+            engine = ChessEngine(),
+            soundPlayer = recorder,
+            engineDispatcher = testDispatcher,
+            enableHumanPacing = false,
+            random = Random(7)
+        )
+
+        // Capture
+        vm.loadPositionForTesting("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1", Side.WHITE)
+        vm.onSquareTap(Square.E4)
+        vm.onSquareTap(Square.D5)
+        assertEquals(MoveSoundEffect.CAPTURE, recorder.played.last())
+
+        // En passant capture
+        recorder.played.clear()
+        vm.loadPositionForTesting("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", Side.WHITE)
+        vm.onSquareTap(Square.E5)
+        vm.onSquareTap(Square.D6)
+        assertEquals(MoveSoundEffect.CAPTURE, recorder.played.last())
+
+        // Castling
+        recorder.played.clear()
+        vm.loadPositionForTesting("4k3/8/8/8/8/8/8/4K2R w K - 0 1", Side.WHITE)
+        vm.onSquareTap(Square.E1)
+        vm.onSquareTap(Square.G1)
+        assertEquals(MoveSoundEffect.CASTLE, recorder.played.last())
+
+        // Non-checking promotion
+        recorder.played.clear()
+        vm.loadPositionForTesting("7k/P7/8/8/8/8/8/4K3 w - - 0 1", Side.WHITE)
+        vm.onSquareTap(Square.A7)
+        vm.onSquareTap(Square.A8)
+        vm.onPromotionSelected(Piece.WHITE_KNIGHT)
+        assertEquals(MoveSoundEffect.PROMOTION, recorder.played.last())
+
+        // Check / Checkmate
+        recorder.played.clear()
+        vm.loadPositionForTesting("6k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1", Side.WHITE)
+        vm.onSquareTap(Square.E1)
+        vm.onSquareTap(Square.E8)
+        assertEquals(MoveSoundEffect.CHECK, recorder.played.last())
     }
 }

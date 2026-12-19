@@ -10,10 +10,15 @@ import com.github.bhlangonijr.chesslib.PieceType
 import com.github.bhlangonijr.chesslib.Side
 import com.github.bhlangonijr.chesslib.Square
 import com.github.bhlangonijr.chesslib.move.Move
+import com.monotonechess.audio.AndroidMoveSoundPlayer
+import com.monotonechess.audio.MoveSoundEffect
+import com.monotonechess.audio.MoveSoundPlayer
+import com.monotonechess.audio.NoOpMoveSoundPlayer
 import com.monotonechess.data.OpeningBook
 import com.monotonechess.engine.ChessEngine
 import com.monotonechess.engine.DifficultyLevel
 import com.monotonechess.engine.Evaluator
+import kotlin.math.abs
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -40,7 +45,6 @@ enum class FirstMoveChoice(val label: String) {
 sealed class GameStatus {
     data class InProgress(val inCheck: Boolean = false) : GameStatus()
     data class Checkmate(val winner: Side) : GameStatus()
-    data class Resigned(val winner: Side) : GameStatus()
     data object Stalemate : GameStatus()
     data object DrawRepetition : GameStatus()
     data object DrawInsufficientMaterial : GameStatus()
@@ -80,18 +84,11 @@ data class GameUiState(
     val isPlayerTurn: Boolean
         get() = !status.isGameOver && !isBotThinking && sideToMove == playerSide
 
-    val canResign: Boolean
-        get() = !status.isGameOver
-
     val statusText: String
         get() = when (val s = status) {
             is GameStatus.Checkmate -> {
                 val winner = if (s.winner == Side.WHITE) "White" else "Black"
                 "Checkmate — $winner wins"
-            }
-            is GameStatus.Resigned -> {
-                val winner = if (s.winner == Side.WHITE) "White" else "Black"
-                "Resigned — $winner wins"
             }
             GameStatus.Stalemate -> "Stalemate — Draw"
             GameStatus.DrawRepetition -> "Draw — Threefold repetition"
@@ -113,6 +110,7 @@ private data class MoveRecord(
 
 class GameViewModel(
     private val engine: ChessEngine,
+    private val soundPlayer: MoveSoundPlayer = NoOpMoveSoundPlayer,
     private val engineDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val enableHumanPacing: Boolean = true,
     private val random: Random = Random.Default
@@ -130,7 +128,6 @@ class GameViewModel(
     private var selectedSquare: Square? = null
     private var legalTargets: Set<Square> = emptySet()
     private var isBotThinking: Boolean = false
-    private var isResigned: Boolean = false
     private var showGameOverDialog: Boolean = false
     private var pendingPromotion: PendingPromotion? = null
 
@@ -176,7 +173,6 @@ class GameViewModel(
         selectedSquare = null
         legalTargets = emptySet()
         isBotThinking = false
-        isResigned = false
         showGameOverDialog = false
         pendingPromotion = null
 
@@ -203,19 +199,6 @@ class GameViewModel(
         }
     }
 
-    fun resignGame() {
-        if (evaluateGameStatus().isGameOver) return
-        botJob?.cancel()
-        botJob = null
-        isBotThinking = false
-        isResigned = true
-        selectedSquare = null
-        legalTargets = emptySet()
-        pendingPromotion = null
-        showGameOverDialog = true
-        publishState()
-    }
-
     fun dismissGameOverDialog() {
         showGameOverDialog = false
         publishState()
@@ -232,7 +215,6 @@ class GameViewModel(
         selectedSquare = null
         legalTargets = emptySet()
         isBotThinking = false
-        isResigned = false
         showGameOverDialog = false
         pendingPromotion = null
         publishState()
@@ -313,7 +295,6 @@ class GameViewModel(
     }
 
     fun undoLastTurn() {
-        if (isResigned) return
         if (pendingPromotion != null) {
             pendingPromotion = null
         }
@@ -450,11 +431,28 @@ class GameViewModel(
             }
             else -> Piece.NONE
         }
+        val isCastle = movingPiece.pieceType == PieceType.KING &&
+            abs(move.from.file.ordinal - move.to.file.ordinal) == 2
+        val isPromotion = move.promotion != Piece.NONE
 
         board.doMove(move)
         history.add(MoveRecord(move = move, capturedPiece = capturedPiece))
         selectedSquare = null
         legalTargets = emptySet()
+
+        val soundEffect = when {
+            board.isKingAttacked -> MoveSoundEffect.CHECK
+            isPromotion -> MoveSoundEffect.PROMOTION
+            isCastle -> MoveSoundEffect.CASTLE
+            capturedPiece != Piece.NONE -> MoveSoundEffect.CAPTURE
+            else -> MoveSoundEffect.MOVE
+        }
+        soundPlayer.play(soundEffect)
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        soundPlayer.release()
     }
 
     private fun undoOnePly() {
@@ -464,9 +462,6 @@ class GameViewModel(
     }
 
     private fun evaluateGameStatus(): GameStatus {
-        if (isResigned) {
-            return GameStatus.Resigned(winner = playerSide.flip())
-        }
         return when {
             board.isMated -> GameStatus.Checkmate(winner = board.sideToMove.flip())
             board.isStaleMate -> GameStatus.Stalemate
@@ -478,7 +473,6 @@ class GameViewModel(
     }
 
     private fun computeCanUndo(): Boolean {
-        if (isResigned) return false
         val botMovedFirst = firstMover != playerSide
         return when {
             isBotThinking -> history.isNotEmpty()
@@ -555,9 +549,14 @@ class GameViewModel(
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                    val book = OpeningBook.fromAssets(context.applicationContext.assets)
+                    val appContext = context.applicationContext
+                    val book = OpeningBook.fromAssets(appContext.assets)
                     val engine = ChessEngine(openingBook = book)
-                    return GameViewModel(engine = engine) as T
+                    val soundPlayer = AndroidMoveSoundPlayer(appContext)
+                    return GameViewModel(
+                        engine = engine,
+                        soundPlayer = soundPlayer
+                    ) as T
                 }
             }
     }

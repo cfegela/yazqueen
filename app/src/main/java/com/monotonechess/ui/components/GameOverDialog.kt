@@ -43,10 +43,6 @@ fun GameOverDialog(
             }
             "Checkmate" to detail
         }
-        is GameStatus.Resigned -> {
-            val winnerName = if (status.winner == Side.WHITE) "White" else "Black"
-            "Resigned" to "You resigned. $winnerName wins."
-        }
         GameStatus.Stalemate -> "Draw" to "Game ended in stalemate."
         GameStatus.DrawRepetition -> "Draw" to "Threefold repetition."
         GameStatus.DrawInsufficientMaterial -> "Draw" to "Insufficient material."
