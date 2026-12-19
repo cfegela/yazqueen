@@ -5,6 +5,7 @@ import com.github.bhlangonijr.chesslib.Side
 import com.github.bhlangonijr.chesslib.Square
 import com.monotonechess.audio.MoveSoundEffect
 import com.monotonechess.audio.MoveSoundPlayer
+import com.monotonechess.data.InMemoryGameSettingsStore
 import com.monotonechess.engine.ChessEngine
 import com.monotonechess.engine.DifficultyLevel
 import kotlinx.coroutines.Dispatchers
@@ -48,7 +49,7 @@ class GameViewModelTest {
             enableHumanPacing = false,
             random = Random(42)
         )
-        vm.setDifficulty(DifficultyLevel.ELO_400)
+        vm.setDifficulty(DifficultyLevel.ELO_500)
 
         assertEquals(0, vm.uiState.value.plyCount)
         assertFalse(vm.uiState.value.canUndo)
@@ -84,7 +85,7 @@ class GameViewModelTest {
             enableHumanPacing = false,
             random = Random(42)
         )
-        vm.setDifficulty(DifficultyLevel.ELO_400)
+        vm.setDifficulty(DifficultyLevel.ELO_500)
 
         vm.selectPlayerColor(PlayerColorChoice.BLACK)
         advanceUntilIdle()
@@ -149,7 +150,7 @@ class GameViewModelTest {
         )
 
         vm.startNewGame(
-            newDifficulty = DifficultyLevel.ELO_400,
+            newDifficulty = DifficultyLevel.ELO_500,
             colorChoice = PlayerColorChoice.WHITE,
             firstMoveChoice = FirstMoveChoice.BOT
         )
@@ -184,7 +185,7 @@ class GameViewModelTest {
         )
 
         vm.startNewGame(
-            newDifficulty = DifficultyLevel.ELO_400,
+            newDifficulty = DifficultyLevel.ELO_500,
             colorChoice = PlayerColorChoice.BLACK,
             firstMoveChoice = FirstMoveChoice.YOU
         )
@@ -226,7 +227,7 @@ class GameViewModelTest {
             enableHumanPacing = false,
             random = Random(42)
         )
-        vm.setDifficulty(DifficultyLevel.ELO_400)
+        vm.setDifficulty(DifficultyLevel.ELO_500)
 
         vm.onSquareTap(Square.E2)
         vm.onSquareTap(Square.E4)
@@ -297,7 +298,7 @@ class GameViewModelTest {
             enableHumanPacing = true,
             random = Random(42)
         )
-        vm.setDifficulty(DifficultyLevel.ELO_400)
+        vm.setDifficulty(DifficultyLevel.ELO_500)
 
         vm.onSquareTap(Square.E2)
         vm.onSquareTap(Square.E4)
@@ -323,10 +324,7 @@ class GameViewModelTest {
         assertNull(vm.uiState.value.botMoveAnimation)
         assertEquals(anim.from, vm.uiState.value.lastMoveFrom)
         assertEquals(anim.to, vm.uiState.value.lastMoveTo)
-        assertEquals(
-            "${anim.from.value().lowercase()} \u2192 ${anim.to.value().lowercase()}",
-            vm.uiState.value.statusText
-        )
+        assertEquals("", vm.uiState.value.statusText)
         assertEquals(2, recorder.played.size)
     }
 
@@ -338,7 +336,7 @@ class GameViewModelTest {
             enableHumanPacing = true,
             random = Random(42)
         )
-        vm.setDifficulty(DifficultyLevel.ELO_400)
+        vm.setDifficulty(DifficultyLevel.ELO_500)
 
         vm.onSquareTap(Square.E2)
         vm.onSquareTap(Square.E4)
@@ -352,5 +350,175 @@ class GameViewModelTest {
         assertNull(vm.uiState.value.botMoveAnimation)
         assertFalse(vm.uiState.value.isBotThinking)
         assertEquals(Piece.WHITE_PAWN, vm.uiState.value.pieces[Square.E2])
+    }
+
+    @Test
+    fun `castling works via king-onto-rook tap, drag, rook-onto-king drag, and supports undo`() = runTest(testDispatcher) {
+        val recorder = RecordingMoveSoundPlayer()
+        val vm = GameViewModel(
+            engine = ChessEngine(),
+            soundPlayer = recorder,
+            engineDispatcher = testDispatcher,
+            enableHumanPacing = false,
+            random = Random(42)
+        )
+
+        // 1. Selecting White king highlights both eligible castling rooks; tapping H1 castles kingside
+        vm.loadPositionForTesting("4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1", Side.WHITE)
+        vm.onSquareTap(Square.E1)
+        assertEquals(setOf(Square.A1, Square.H1), vm.uiState.value.castleRookTargets)
+        assertTrue(Square.G1 in vm.uiState.value.legalTargets)
+        assertTrue(Square.C1 in vm.uiState.value.legalTargets)
+
+        vm.onSquareTap(Square.H1)
+        assertEquals(Piece.WHITE_KING, vm.uiState.value.pieces[Square.G1])
+        assertEquals(Piece.WHITE_ROOK, vm.uiState.value.pieces[Square.F1])
+        assertNull(vm.uiState.value.pieces[Square.E1])
+        assertNull(vm.uiState.value.pieces[Square.H1])
+        assertEquals(MoveSoundEffect.CASTLE, recorder.played.first())
+
+        advanceUntilIdle()
+        // Undo reverts bot reply + player castle and restores king, rook, and castling rights
+        vm.undoLastTurn()
+        assertEquals(Piece.WHITE_KING, vm.uiState.value.pieces[Square.E1])
+        assertEquals(Piece.WHITE_ROOK, vm.uiState.value.pieces[Square.H1])
+        vm.onSquareTap(Square.E1)
+        assertEquals(setOf(Square.A1, Square.H1), vm.uiState.value.castleRookTargets)
+
+        // 2. Drag King onto A1 rook castles queenside
+        recorder.played.clear()
+        vm.loadPositionForTesting("4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1", Side.WHITE)
+        vm.onDragDrop(Square.E1, Square.A1)
+        assertEquals(Piece.WHITE_KING, vm.uiState.value.pieces[Square.C1])
+        assertEquals(Piece.WHITE_ROOK, vm.uiState.value.pieces[Square.D1])
+        assertEquals(MoveSoundEffect.CASTLE, recorder.played.first())
+
+        // 3. Drag Rook onto King castles kingside
+        recorder.played.clear()
+        vm.loadPositionForTesting("4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1", Side.WHITE)
+        vm.onDragDrop(Square.H1, Square.E1)
+        assertEquals(Piece.WHITE_KING, vm.uiState.value.pieces[Square.G1])
+        assertEquals(Piece.WHITE_ROOK, vm.uiState.value.pieces[Square.F1])
+        assertEquals(MoveSoundEffect.CASTLE, recorder.played.first())
+
+        // 4. Tapping Rook then tapping King switches selection to King (does not accidentally castle)
+        vm.loadPositionForTesting("4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1", Side.WHITE)
+        vm.onSquareTap(Square.H1)
+        assertEquals(Square.H1, vm.uiState.value.selectedSquare)
+        vm.onSquareTap(Square.E1)
+        assertEquals(Square.E1, vm.uiState.value.selectedSquare)
+        assertEquals(Piece.WHITE_KING, vm.uiState.value.pieces[Square.E1])
+        assertEquals(Piece.WHITE_ROOK, vm.uiState.value.pieces[Square.H1])
+
+        // 5. Black queenside castling via tap King -> Rook
+        recorder.played.clear()
+        vm.loadPositionForTesting("r3k2r/8/8/8/8/8/8/4K3 b kq - 0 1", Side.BLACK)
+        vm.onSquareTap(Square.E8)
+        assertEquals(setOf(Square.A8, Square.H8), vm.uiState.value.castleRookTargets)
+        vm.onSquareTap(Square.A8)
+        assertEquals(Piece.BLACK_KING, vm.uiState.value.pieces[Square.C8])
+        assertEquals(Piece.BLACK_ROOK, vm.uiState.value.pieces[Square.D8])
+        assertEquals(MoveSoundEffect.CASTLE, recorder.played.first())
+    }
+
+    @Test
+    fun `castling is blocked when in check, passing through attack, or castling rights are absent`() = runTest(testDispatcher) {
+        val vm = GameViewModel(
+            engine = ChessEngine(),
+            engineDispatcher = testDispatcher,
+            enableHumanPacing = false
+        )
+
+        // King in check from Black rook on e8 -> cannot castle
+        vm.loadPositionForTesting("4r1k1/8/8/8/8/8/8/R3K2R w KQ - 0 1", Side.WHITE)
+        vm.onSquareTap(Square.E1)
+        assertTrue(vm.uiState.value.castleRookTargets.isEmpty())
+        assertFalse(Square.G1 in vm.uiState.value.legalTargets)
+        assertFalse(Square.C1 in vm.uiState.value.legalTargets)
+
+        // F1 attacked by Black rook on f8 -> kingside blocked, queenside allowed
+        vm.loadPositionForTesting("5rk1/8/8/8/8/8/8/R3K2R w KQ - 0 1", Side.WHITE)
+        vm.onSquareTap(Square.E1)
+        assertEquals(setOf(Square.A1), vm.uiState.value.castleRookTargets)
+        assertFalse(Square.G1 in vm.uiState.value.legalTargets)
+        assertTrue(Square.C1 in vm.uiState.value.legalTargets)
+
+        // No castling rights -> dragging king onto rook does nothing
+        vm.loadPositionForTesting("4k3/8/8/8/8/8/8/R3K2R w - - 0 1", Side.WHITE)
+        vm.onDragDrop(Square.E1, Square.H1)
+        assertEquals(Piece.WHITE_KING, vm.uiState.value.pieces[Square.E1])
+        assertEquals(Piece.WHITE_ROOK, vm.uiState.value.pieces[Square.H1])
+    }
+
+    @Test
+    fun `updating settings preserves current game and applies on next startNewGame`() = runTest(testDispatcher) {
+        val vm = GameViewModel(
+            engine = ChessEngine(),
+            engineDispatcher = testDispatcher,
+            enableHumanPacing = false,
+            random = Random(42)
+        )
+        assertEquals(DifficultyLevel.ELO_550, vm.uiState.value.difficulty)
+        vm.setDifficulty(DifficultyLevel.ELO_500)
+
+        vm.onSquareTap(Square.E2)
+        vm.onSquareTap(Square.E4)
+        advanceUntilIdle()
+        assertEquals(2, vm.uiState.value.plyCount)
+        assertEquals(Side.WHITE, vm.uiState.value.playerSide)
+
+        // Update settings for future new games without resetting the active board
+        vm.updateGameSettings(
+            newDifficulty = DifficultyLevel.ELO_700,
+            colorChoice = PlayerColorChoice.BLACK,
+            firstMoveChoice = FirstMoveChoice.BOT
+        )
+        assertEquals(2, vm.uiState.value.plyCount)
+        assertEquals(Side.WHITE, vm.uiState.value.playerSide)
+        assertEquals(DifficultyLevel.ELO_700, vm.uiState.value.difficulty)
+        assertEquals(PlayerColorChoice.BLACK, vm.uiState.value.selectedColorChoice)
+        assertEquals(FirstMoveChoice.BOT, vm.uiState.value.selectedFirstMoveChoice)
+
+        // New Game immediately starts a fresh game using the saved settings
+        vm.startNewGame()
+        advanceUntilIdle()
+        assertEquals(Side.BLACK, vm.uiState.value.playerSide)
+        assertEquals(1, vm.uiState.value.plyCount)
+        assertEquals(Side.BLACK, vm.uiState.value.sideToMove)
+    }
+
+    @Test
+    fun `saved settings persist and initialize the next GameViewModel instance`() = runTest(testDispatcher) {
+        val store = InMemoryGameSettingsStore()
+
+        val firstVm = GameViewModel(
+            engine = ChessEngine(),
+            settingsStore = store,
+            engineDispatcher = testDispatcher,
+            enableHumanPacing = false,
+            random = Random(42)
+        )
+        firstVm.updateGameSettings(
+            newDifficulty = DifficultyLevel.ELO_650,
+            colorChoice = PlayerColorChoice.BLACK,
+            firstMoveChoice = FirstMoveChoice.BOT
+        )
+
+        // Simulate an app restart with a fresh ViewModel reading from the same store
+        val restartedVm = GameViewModel(
+            engine = ChessEngine(),
+            settingsStore = store,
+            engineDispatcher = testDispatcher,
+            enableHumanPacing = false,
+            random = Random(42)
+        )
+        advanceUntilIdle()
+
+        assertEquals(DifficultyLevel.ELO_650, restartedVm.uiState.value.difficulty)
+        assertEquals(PlayerColorChoice.BLACK, restartedVm.uiState.value.selectedColorChoice)
+        assertEquals(FirstMoveChoice.BOT, restartedVm.uiState.value.selectedFirstMoveChoice)
+        assertEquals(Side.BLACK, restartedVm.uiState.value.playerSide)
+        assertEquals(1, restartedVm.uiState.value.plyCount)
+        assertEquals(Side.BLACK, restartedVm.uiState.value.sideToMove)
     }
 }

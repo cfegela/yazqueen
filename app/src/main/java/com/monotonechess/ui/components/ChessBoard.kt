@@ -64,8 +64,11 @@ fun ChessBoard(
     playerSide: Side,
     selectedSquare: Square?,
     legalTargets: Set<Square>,
+    castleRookTargets: Set<Square> = emptySet(),
     lastMoveFrom: Square?,
     lastMoveTo: Square?,
+    lastMoveWasCastle: Boolean = false,
+    plyCount: Int = 0,
     botMoveAnimation: BotMoveAnimation? = null,
     checkedKingSquare: Square?,
     onSquareTap: (Square) -> Unit,
@@ -99,6 +102,46 @@ fun ChessBoard(
             )
         } else {
             botAnimProgress.snapTo(1f)
+        }
+    }
+
+    // Smooth rook slide animation when the player castles
+    var playerCastleRookAnim by remember { mutableStateOf<Triple<Square, Square, Piece>?>(null) }
+    var lastObservedPly by remember { mutableStateOf(plyCount) }
+    val playerRookAnimProgress = remember { Animatable(1f) }
+    LaunchedEffect(plyCount) {
+        val advanced = plyCount > lastObservedPly
+        lastObservedPly = plyCount
+        val movedPiece = lastMoveTo?.let { currentPieces[it] }
+        val isPlayerCastle = advanced &&
+            lastMoveWasCastle &&
+            botMoveAnimation == null &&
+            movedPiece != null &&
+            movedPiece.pieceSide == currentPlayerSide
+
+        val rookMove = if (isPlayerCastle) {
+            when (lastMoveTo) {
+                Square.G1 -> Triple(Square.H1, Square.F1, Piece.WHITE_ROOK)
+                Square.C1 -> Triple(Square.A1, Square.D1, Piece.WHITE_ROOK)
+                Square.G8 -> Triple(Square.H8, Square.F8, Piece.BLACK_ROOK)
+                Square.C8 -> Triple(Square.A8, Square.D8, Piece.BLACK_ROOK)
+                else -> null
+            }
+        } else {
+            null
+        }
+
+        if (rookMove != null) {
+            playerCastleRookAnim = rookMove
+            playerRookAnimProgress.snapTo(0f)
+            playerRookAnimProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+            )
+            playerCastleRookAnim = null
+        } else {
+            playerCastleRookAnim = null
+            playerRookAnimProgress.snapTo(1f)
         }
     }
 
@@ -225,10 +268,12 @@ fun ChessBoard(
                             square == lastMoveFrom || square == lastMoveTo
                         }
                         val isLegalTarget = square in legalTargets
+                        val isCastleRookTarget = square in castleRookTargets
                         val isCheckedKing = square == checkedKingSquare
                         val isBeingDragged = square == draggingFrom
                         val isHiddenForBotAnimation = botMoveAnimation != null &&
                             (square == botMoveAnimation.from || square == botMoveAnimation.rookFrom)
+                        val isHiddenForPlayerRookAnimation = playerCastleRookAnim?.second == square
 
                         val squareColor = when {
                             isSelected -> MonotoneColors.SelectedSquare
@@ -290,12 +335,12 @@ fun ChessBoard(
                                 }
                             }
 
-                            // Legal move indicator: dot on empty square, ring around capturable piece
-                            if (isLegalTarget) {
-                                val isCaptureSquare = piece != Piece.NONE
+                            // Legal move indicator: dot on empty square, ring around capturable piece or castling rook
+                            if (isLegalTarget || isCastleRookTarget) {
+                                val showRing = isCastleRookTarget || piece != Piece.NONE
                                 Canvas(modifier = Modifier.fillMaxSize()) {
                                     val indicatorColor = MonotoneColors.InkPrimary.copy(alpha = 0.35f)
-                                    if (isCaptureSquare) {
+                                    if (showRing) {
                                         val strokeWidth = (size.minDimension * 0.08f).coerceAtLeast(2.dp.toPx())
                                         drawCircle(
                                             color = indicatorColor,
@@ -312,7 +357,7 @@ fun ChessBoard(
                             }
 
                             // Piece glyph in Pecita font
-                            if (piece != Piece.NONE && !isHiddenForBotAnimation) {
+                            if (piece != Piece.NONE && !isHiddenForBotAnimation && !isHiddenForPlayerRookAnimation) {
                                 PecitaPieceText(
                                     piece = piece,
                                     fontSize = pieceFontSize,
@@ -322,6 +367,34 @@ fun ChessBoard(
                         }
                     }
                 }
+            }
+        }
+
+        // Smoothly sliding rook when the player castles
+        val activeRookSlide = playerCastleRookAnim
+        if (activeRookSlide != null) {
+            val (rookFrom, rookTo, rookPiece) = activeRookSlide
+            val progress = playerRookAnimProgress.value.coerceIn(0f, 1f)
+            val start = squareToTopLeftPx(rookFrom)
+            val end = squareToTopLeftPx(rookTo)
+            val currentX = start.x + (end.x - start.x) * progress
+            val currentY = start.y + (end.y - start.y) * progress
+
+            Box(
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            x = currentX.roundToInt(),
+                            y = currentY.roundToInt()
+                        )
+                    }
+                    .size(squareSizeDp),
+                contentAlignment = Alignment.Center
+            ) {
+                PecitaPieceText(
+                    piece = rookPiece,
+                    fontSize = pieceFontSize
+                )
             }
         }
 

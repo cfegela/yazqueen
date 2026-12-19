@@ -35,8 +35,10 @@ fun NewGameDialog(
     currentDifficulty: DifficultyLevel,
     currentColorChoice: PlayerColorChoice,
     currentFirstMoveChoice: FirstMoveChoice,
-    onStartGame: (DifficultyLevel, PlayerColorChoice, FirstMoveChoice) -> Unit,
-    onDismiss: () -> Unit
+    onConfirm: (DifficultyLevel, PlayerColorChoice, FirstMoveChoice) -> Unit,
+    onDismiss: () -> Unit,
+    title: String = "Settings",
+    confirmText: String = "Save"
 ) {
     var selectedDifficulty by remember(currentDifficulty) { mutableStateOf(currentDifficulty) }
     var selectedColor by remember(currentColorChoice) { mutableStateOf(currentColorChoice) }
@@ -52,7 +54,7 @@ fun NewGameDialog(
                 .padding(20.dp)
         ) {
             Text(
-                text = "New Game",
+                text = title,
                 style = MaterialTheme.typography.titleLarge,
                 color = MonotoneColors.OnDarkPrimary
             )
@@ -203,13 +205,13 @@ fun NewGameDialog(
                         .clip(RoundedCornerShape(6.dp))
                         .background(MonotoneColors.OnDarkPrimary)
                         .clickable {
-                            onStartGame(selectedDifficulty, selectedColor, selectedFirstMove)
+                            onConfirm(selectedDifficulty, selectedColor, selectedFirstMove)
                         }
                         .padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "Start",
+                        text = confirmText,
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MonotoneColors.AppBackground
                     )

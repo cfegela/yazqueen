@@ -12,7 +12,7 @@ class ChessEngineTest {
     private val engine = ChessEngine()
 
     @Test
-    fun `finds mate in 1 at 800, 1000, and 1200 Elo`() {
+    fun `finds mate in 1 at 650 and 700 Elo`() {
         val mateInOneFens = listOf(
             // White back-rank mate: Re8#
             "6k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1",
@@ -25,9 +25,8 @@ class ChessEngineTest {
         )
 
         val levels = listOf(
-            DifficultyLevel.ELO_800,
-            DifficultyLevel.ELO_1000,
-            DifficultyLevel.ELO_1200
+            DifficultyLevel.ELO_650,
+            DifficultyLevel.ELO_700
         )
 
         for (fen in mateInOneFens) {
@@ -95,7 +94,7 @@ class ChessEngineTest {
     }
 
     @Test
-    fun `400 Elo produces varied moves across repeated runs from same position`() {
+    fun `500 Elo produces varied moves across repeated runs from same position`() {
         val board = Board()
         board.loadFromFen("r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3")
 
@@ -103,7 +102,7 @@ class ChessEngineTest {
         for (seed in 1..25) {
             val move = engine.chooseMove(
                 board = board,
-                difficulty = DifficultyLevel.ELO_400,
+                difficulty = DifficultyLevel.ELO_500,
                 plyCount = 20, // Force search + root noise rather than opening book
                 random = Random(seed)
             )
@@ -113,7 +112,7 @@ class ChessEngineTest {
         }
 
         assertTrue(
-            "Expected varied moves at 400 Elo across 25 runs, but only saw: $chosenMoves",
+            "Expected varied moves at 500 Elo across 25 runs, but only saw: $chosenMoves",
             chosenMoves.size >= 3
         )
     }
@@ -127,13 +126,13 @@ class ChessEngineTest {
 
         val move = engine.chooseMove(
             board = board,
-            difficulty = DifficultyLevel.ELO_1200,
+            difficulty = DifficultyLevel.ELO_700,
             plyCount = 20,
             random = Random(7)
         )
         assertNotNull(move)
         assertTrue(
-            "1200 Elo with quiescence should not blunder queen with Qxd6",
+            "700 Elo with quiescence should not blunder queen with Qxd6",
             move.toString() != "d4d6"
         )
     }

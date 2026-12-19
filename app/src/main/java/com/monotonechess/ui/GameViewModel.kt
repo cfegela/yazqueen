@@ -14,7 +14,11 @@ import com.monotonechess.audio.AndroidMoveSoundPlayer
 import com.monotonechess.audio.MoveSoundEffect
 import com.monotonechess.audio.MoveSoundPlayer
 import com.monotonechess.audio.NoOpMoveSoundPlayer
+import com.monotonechess.data.GameSettings
+import com.monotonechess.data.GameSettingsStore
+import com.monotonechess.data.InMemoryGameSettingsStore
 import com.monotonechess.data.OpeningBook
+import com.monotonechess.data.SharedPrefsGameSettingsStore
 import com.monotonechess.engine.ChessEngine
 import com.monotonechess.engine.DifficultyLevel
 import com.monotonechess.engine.Evaluator
@@ -77,11 +81,13 @@ data class GameUiState(
     val playerSide: Side = Side.WHITE,
     val selectedColorChoice: PlayerColorChoice = PlayerColorChoice.WHITE,
     val selectedFirstMoveChoice: FirstMoveChoice = FirstMoveChoice.YOU,
-    val difficulty: DifficultyLevel = DifficultyLevel.ELO_800,
+    val difficulty: DifficultyLevel = DifficultyLevel.ELO_550,
     val selectedSquare: Square? = null,
     val legalTargets: Set<Square> = emptySet(),
+    val castleRookTargets: Set<Square> = emptySet(),
     val lastMoveFrom: Square? = null,
     val lastMoveTo: Square? = null,
+    val lastMoveWasCastle: Boolean = false,
     val botMoveAnimation: BotMoveAnimation? = null,
     val checkedKingSquare: Square? = null,
     val isBotThinking: Boolean = false,
@@ -109,13 +115,7 @@ data class GameUiState(
             is GameStatus.InProgress -> when {
                 isBotThinking || botMoveAnimation != null -> "Thinking..."
                 s.inCheck -> "Check"
-                sideToMove == playerSide -> {
-                    if (lastMoveFrom != null && lastMoveTo != null) {
-                        "${lastMoveFrom.value().lowercase()} \u2192 ${lastMoveTo.value().lowercase()}"
-                    } else {
-                        ""
-                    }
-                }
+                sideToMove == playerSide -> ""
                 else -> "Thinking..."
             }
         }
@@ -123,16 +123,20 @@ data class GameUiState(
 
 private data class MoveRecord(
     val move: Move,
-    val capturedPiece: Piece
+    val capturedPiece: Piece,
+    val isCastle: Boolean = false
 )
 
 class GameViewModel(
     private val engine: ChessEngine,
     private val soundPlayer: MoveSoundPlayer = NoOpMoveSoundPlayer,
+    private val settingsStore: GameSettingsStore = InMemoryGameSettingsStore(),
     private val engineDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val enableHumanPacing: Boolean = true,
     private val random: Random = Random.Default
 ) : ViewModel() {
+
+    private val initialSettings = settingsStore.load()
 
     private var board = Board()
     private val history = ArrayList<MoveRecord>()
@@ -140,11 +144,12 @@ class GameViewModel(
 
     private var playerSide: Side = Side.WHITE
     private var firstMover: Side = Side.WHITE
-    private var selectedColorChoice: PlayerColorChoice = PlayerColorChoice.WHITE
-    private var selectedFirstMoveChoice: FirstMoveChoice = FirstMoveChoice.YOU
-    private var difficulty: DifficultyLevel = DifficultyLevel.ELO_800
+    private var selectedColorChoice: PlayerColorChoice = initialSettings.colorChoice
+    private var selectedFirstMoveChoice: FirstMoveChoice = initialSettings.firstMoveChoice
+    private var difficulty: DifficultyLevel = initialSettings.difficulty
     private var selectedSquare: Square? = null
     private var legalTargets: Set<Square> = emptySet()
+    private var castleRookTargets: Set<Square> = emptySet()
     private var isBotThinking: Boolean = false
     private var botMoveAnimation: BotMoveAnimation? = null
     private var nextAnimationId: Int = 0
@@ -154,9 +159,14 @@ class GameViewModel(
     private val _uiState = MutableStateFlow(buildUiState())
     val uiState: StateFlow<GameUiState> = _uiState.asStateFlow()
 
+    init {
+        startNewGame()
+    }
+
     fun setDifficulty(level: DifficultyLevel) {
         if (difficulty == level) return
         difficulty = level
+        persistSettings()
         publishState()
     }
 
@@ -167,7 +177,20 @@ class GameViewModel(
             PlayerColorChoice.BLACK -> FirstMoveChoice.BOT
             PlayerColorChoice.RANDOM -> FirstMoveChoice.RANDOM
         }
+        persistSettings()
         startNewGame()
+    }
+
+    fun updateGameSettings(
+        newDifficulty: DifficultyLevel,
+        colorChoice: PlayerColorChoice,
+        firstMoveChoice: FirstMoveChoice
+    ) {
+        difficulty = newDifficulty
+        selectedColorChoice = colorChoice
+        selectedFirstMoveChoice = firstMoveChoice
+        persistSettings()
+        publishState()
     }
 
     fun startNewGame(
@@ -182,7 +205,18 @@ class GameViewModel(
         difficulty = newDifficulty
         selectedColorChoice = colorChoice
         selectedFirstMoveChoice = firstMoveChoice
+        persistSettings()
         startNewGame()
+    }
+
+    private fun persistSettings() {
+        settingsStore.save(
+            GameSettings(
+                difficulty = difficulty,
+                colorChoice = selectedColorChoice,
+                firstMoveChoice = selectedFirstMoveChoice
+            )
+        )
     }
 
     fun startNewGame() {
@@ -192,6 +226,7 @@ class GameViewModel(
         history.clear()
         selectedSquare = null
         legalTargets = emptySet()
+        castleRookTargets = emptySet()
         isBotThinking = false
         botMoveAnimation = null
         showGameOverDialog = false
@@ -235,6 +270,7 @@ class GameViewModel(
         firstMover = board.sideToMove
         selectedSquare = null
         legalTargets = emptySet()
+        castleRookTargets = emptySet()
         isBotThinking = false
         botMoveAnimation = null
         showGameOverDialog = false
@@ -255,8 +291,8 @@ class GameViewModel(
                 clearSelection()
                 return
             }
-            if (square in legalTargets) {
-                attemptPlayerMove(currentlySelected, square)
+            if (square in legalTargets || square in castleRookTargets) {
+                attemptPlayerMove(currentlySelected, square, allowRookOntoKing = false)
                 return
             }
         }
@@ -281,12 +317,18 @@ class GameViewModel(
         }
         if (pendingPromotion != null) return
 
+        val castleMove = resolveCastleMove(from, to, allowRookOntoKing = true)
+        if (castleMove != null) {
+            attemptPlayerMove(from, to, allowRookOntoKing = true)
+            return
+        }
+
         val matchingMoves = board.legalMoves().filter { it.from == from && it.to == to }
         if (matchingMoves.isEmpty()) {
             // Keep selection if user dropped on an invalid square
             return
         }
-        attemptPlayerMove(from, to)
+        attemptPlayerMove(from, to, allowRookOntoKing = false)
     }
 
     fun onPromotionSelected(promotionPiece: Piece) {
@@ -352,22 +394,31 @@ class GameViewModel(
         }
         selectedSquare = null
         legalTargets = emptySet()
+        castleRookTargets = emptySet()
         publishState()
     }
 
     private fun selectSquareIfFriendly(square: Square) {
         val piece = board.getPiece(square)
         if (piece != Piece.NONE && piece.pieceSide == playerSide) {
-            val targets = board.legalMoves()
-                .asSequence()
-                .filter { it.from == square }
-                .map { it.to }
-                .toSet()
+            val movesFromSquare = board.legalMoves().filter { it.from == square }
+            val targets = movesFromSquare.map { it.to }.toSet()
+            val rookTargets = if (piece.pieceType == PieceType.KING) {
+                movesFromSquare
+                    .asSequence()
+                    .filter { isKingCastleMove(piece, it) }
+                    .mapNotNull { castleRookSourceSquare(it.to) }
+                    .toSet()
+            } else {
+                emptySet()
+            }
             selectedSquare = square
             legalTargets = targets
+            castleRookTargets = rookTargets
         } else {
             selectedSquare = null
             legalTargets = emptySet()
+            castleRookTargets = emptySet()
         }
         publishState()
     }
@@ -375,10 +426,29 @@ class GameViewModel(
     private fun clearSelection() {
         selectedSquare = null
         legalTargets = emptySet()
+        castleRookTargets = emptySet()
         publishState()
     }
 
-    private fun attemptPlayerMove(from: Square, to: Square) {
+    private fun attemptPlayerMove(
+        from: Square,
+        to: Square,
+        allowRookOntoKing: Boolean = false
+    ) {
+        val castleMove = resolveCastleMove(from, to, allowRookOntoKing = allowRookOntoKing)
+        if (castleMove != null) {
+            commitMove(castleMove)
+            val statusAfter = evaluateGameStatus()
+            if (statusAfter.isGameOver) {
+                showGameOverDialog = true
+                publishState()
+            } else {
+                publishState()
+                triggerBotMove()
+            }
+            return
+        }
+
         val matchingMoves = board.legalMoves().filter { it.from == from && it.to == to }
         if (matchingMoves.isEmpty()) {
             clearSelection()
@@ -389,6 +459,7 @@ class GameViewModel(
             pendingPromotion = PendingPromotion(from = from, to = to, side = playerSide)
             selectedSquare = null
             legalTargets = emptySet()
+            castleRookTargets = emptySet()
             publishState()
             return
         }
@@ -402,6 +473,69 @@ class GameViewModel(
             publishState()
             triggerBotMove()
         }
+    }
+
+    private fun isKingCastleMove(movingPiece: Piece, move: Move): Boolean {
+        return movingPiece.pieceType == PieceType.KING &&
+            abs(move.from.file.ordinal - move.to.file.ordinal) == 2
+    }
+
+    private fun castleRookSourceSquare(kingDestination: Square): Square? = when (kingDestination) {
+        Square.G1 -> Square.H1
+        Square.C1 -> Square.A1
+        Square.G8 -> Square.H8
+        Square.C8 -> Square.A8
+        else -> null
+    }
+
+    /**
+     * Resolves any legal player castling gesture:
+     * - King -> 2 squares (e1->g1, e1->c1, e8->g8, e8->c8)
+     * - King -> own castling Rook (e1->h1, e1->a1, e8->h8, e8->a8)
+     * - Own castling Rook -> King (when [allowRookOntoKing] is true, e.g. drag-and-drop)
+     */
+    private fun resolveCastleMove(
+        from: Square,
+        to: Square,
+        allowRookOntoKing: Boolean
+    ): Move? {
+        val fromPiece = board.getPiece(from)
+        val toPiece = board.getPiece(to)
+        if (fromPiece == Piece.NONE || fromPiece.pieceSide != playerSide) return null
+
+        val targetKingDest: Pair<Square, Square>? = when {
+            // Standard 2-square king move
+            fromPiece.pieceType == PieceType.KING &&
+                abs(from.file.ordinal - to.file.ordinal) == 2 -> from to to
+
+            // King onto friendly castling rook
+            fromPiece.pieceType == PieceType.KING &&
+                toPiece.pieceType == PieceType.ROOK &&
+                toPiece.pieceSide == playerSide -> when (from to to) {
+                Square.E1 to Square.H1 -> Square.E1 to Square.G1
+                Square.E1 to Square.A1 -> Square.E1 to Square.C1
+                Square.E8 to Square.H8 -> Square.E8 to Square.G8
+                Square.E8 to Square.A8 -> Square.E8 to Square.C8
+                else -> null
+            }
+
+            // Friendly castling rook dragged onto king
+            allowRookOntoKing &&
+                fromPiece.pieceType == PieceType.ROOK &&
+                toPiece.pieceType == PieceType.KING &&
+                toPiece.pieceSide == playerSide -> when (from to to) {
+                Square.H1 to Square.E1 -> Square.E1 to Square.G1
+                Square.A1 to Square.E1 -> Square.E1 to Square.C1
+                Square.H8 to Square.E8 -> Square.E8 to Square.G8
+                Square.A8 to Square.E8 -> Square.E8 to Square.C8
+                else -> null
+            }
+
+            else -> null
+        }
+
+        val (kingFrom, kingTo) = targetKingDest ?: return null
+        return board.legalMoves().firstOrNull { it.from == kingFrom && it.to == kingTo }
     }
 
     private fun triggerBotMove() {
@@ -516,14 +650,14 @@ class GameViewModel(
             }
             else -> Piece.NONE
         }
-        val isCastle = movingPiece.pieceType == PieceType.KING &&
-            abs(move.from.file.ordinal - move.to.file.ordinal) == 2
+        val isCastle = isKingCastleMove(movingPiece, move)
         val isPromotion = move.promotion != Piece.NONE
 
         board.doMove(move)
-        history.add(MoveRecord(move = move, capturedPiece = capturedPiece))
+        history.add(MoveRecord(move = move, capturedPiece = capturedPiece, isCastle = isCastle))
         selectedSquare = null
         legalTargets = emptySet()
+        castleRookTargets = emptySet()
 
         val soundEffect = when {
             board.isKingAttacked -> MoveSoundEffect.CHECK
@@ -608,8 +742,10 @@ class GameViewModel(
             difficulty = difficulty,
             selectedSquare = selectedSquare,
             legalTargets = legalTargets,
+            castleRookTargets = castleRookTargets,
             lastMoveFrom = lastRecord?.move?.from,
             lastMoveTo = lastRecord?.move?.to,
+            lastMoveWasCastle = lastRecord?.isCastle == true,
             botMoveAnimation = botMoveAnimation,
             checkedKingSquare = checkedKing,
             isBotThinking = isBotThinking,
@@ -644,9 +780,11 @@ class GameViewModel(
                     val book = OpeningBook.fromAssets(appContext.assets)
                     val engine = ChessEngine(openingBook = book)
                     val soundPlayer = AndroidMoveSoundPlayer(appContext)
+                    val settingsStore = SharedPrefsGameSettingsStore(appContext)
                     return GameViewModel(
                         engine = engine,
-                        soundPlayer = soundPlayer
+                        soundPlayer = soundPlayer,
+                        settingsStore = settingsStore
                     ) as T
                 }
             }
