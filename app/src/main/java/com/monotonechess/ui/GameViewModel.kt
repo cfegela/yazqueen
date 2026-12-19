@@ -1,0 +1,564 @@
+package com.monotonechess.ui
+
+import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.github.bhlangonijr.chesslib.Board
+import com.github.bhlangonijr.chesslib.Piece
+import com.github.bhlangonijr.chesslib.PieceType
+import com.github.bhlangonijr.chesslib.Side
+import com.github.bhlangonijr.chesslib.Square
+import com.github.bhlangonijr.chesslib.move.Move
+import com.monotonechess.data.OpeningBook
+import com.monotonechess.engine.ChessEngine
+import com.monotonechess.engine.DifficultyLevel
+import com.monotonechess.engine.Evaluator
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.random.Random
+
+enum class PlayerColorChoice(val label: String) {
+    WHITE("White"),
+    BLACK("Black"),
+    RANDOM("Random")
+}
+
+enum class FirstMoveChoice(val label: String) {
+    YOU("You"),
+    BOT("Bot"),
+    RANDOM("Random")
+}
+
+sealed class GameStatus {
+    data class InProgress(val inCheck: Boolean = false) : GameStatus()
+    data class Checkmate(val winner: Side) : GameStatus()
+    data class Resigned(val winner: Side) : GameStatus()
+    data object Stalemate : GameStatus()
+    data object DrawRepetition : GameStatus()
+    data object DrawInsufficientMaterial : GameStatus()
+    data object DrawFiftyMove : GameStatus()
+
+    val isGameOver: Boolean
+        get() = this !is InProgress
+}
+
+data class PendingPromotion(
+    val from: Square,
+    val to: Square,
+    val side: Side
+)
+
+data class GameUiState(
+    val pieces: Map<Square, Piece> = emptyMap(),
+    val sideToMove: Side = Side.WHITE,
+    val playerSide: Side = Side.WHITE,
+    val selectedColorChoice: PlayerColorChoice = PlayerColorChoice.WHITE,
+    val selectedFirstMoveChoice: FirstMoveChoice = FirstMoveChoice.YOU,
+    val difficulty: DifficultyLevel = DifficultyLevel.ELO_800,
+    val selectedSquare: Square? = null,
+    val legalTargets: Set<Square> = emptySet(),
+    val lastMoveFrom: Square? = null,
+    val lastMoveTo: Square? = null,
+    val checkedKingSquare: Square? = null,
+    val isBotThinking: Boolean = false,
+    val status: GameStatus = GameStatus.InProgress(false),
+    val showGameOverDialog: Boolean = false,
+    val pendingPromotion: PendingPromotion? = null,
+    val capturedByWhite: List<Piece> = emptyList(),
+    val capturedByBlack: List<Piece> = emptyList(),
+    val canUndo: Boolean = false,
+    val plyCount: Int = 0
+) {
+    val isPlayerTurn: Boolean
+        get() = !status.isGameOver && !isBotThinking && sideToMove == playerSide
+
+    val canResign: Boolean
+        get() = !status.isGameOver
+
+    val statusText: String
+        get() = when (val s = status) {
+            is GameStatus.Checkmate -> {
+                val winner = if (s.winner == Side.WHITE) "White" else "Black"
+                "Checkmate — $winner wins"
+            }
+            is GameStatus.Resigned -> {
+                val winner = if (s.winner == Side.WHITE) "White" else "Black"
+                "Resigned — $winner wins"
+            }
+            GameStatus.Stalemate -> "Stalemate — Draw"
+            GameStatus.DrawRepetition -> "Draw — Threefold repetition"
+            GameStatus.DrawInsufficientMaterial -> "Draw — Insufficient material"
+            GameStatus.DrawFiftyMove -> "Draw — 50-move rule"
+            is GameStatus.InProgress -> when {
+                isBotThinking -> "Thinking..."
+                s.inCheck -> "Check"
+                sideToMove == playerSide -> ""
+                else -> "Thinking..."
+            }
+        }
+}
+
+private data class MoveRecord(
+    val move: Move,
+    val capturedPiece: Piece
+)
+
+class GameViewModel(
+    private val engine: ChessEngine,
+    private val engineDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val enableHumanPacing: Boolean = true,
+    private val random: Random = Random.Default
+) : ViewModel() {
+
+    private var board = Board()
+    private val history = ArrayList<MoveRecord>()
+    private var botJob: Job? = null
+
+    private var playerSide: Side = Side.WHITE
+    private var firstMover: Side = Side.WHITE
+    private var selectedColorChoice: PlayerColorChoice = PlayerColorChoice.WHITE
+    private var selectedFirstMoveChoice: FirstMoveChoice = FirstMoveChoice.YOU
+    private var difficulty: DifficultyLevel = DifficultyLevel.ELO_800
+    private var selectedSquare: Square? = null
+    private var legalTargets: Set<Square> = emptySet()
+    private var isBotThinking: Boolean = false
+    private var isResigned: Boolean = false
+    private var showGameOverDialog: Boolean = false
+    private var pendingPromotion: PendingPromotion? = null
+
+    private val _uiState = MutableStateFlow(buildUiState())
+    val uiState: StateFlow<GameUiState> = _uiState.asStateFlow()
+
+    fun setDifficulty(level: DifficultyLevel) {
+        if (difficulty == level) return
+        difficulty = level
+        publishState()
+    }
+
+    fun selectPlayerColor(choice: PlayerColorChoice) {
+        selectedColorChoice = choice
+        selectedFirstMoveChoice = when (choice) {
+            PlayerColorChoice.WHITE -> FirstMoveChoice.YOU
+            PlayerColorChoice.BLACK -> FirstMoveChoice.BOT
+            PlayerColorChoice.RANDOM -> FirstMoveChoice.RANDOM
+        }
+        startNewGame()
+    }
+
+    fun startNewGame(
+        newDifficulty: DifficultyLevel,
+        colorChoice: PlayerColorChoice,
+        firstMoveChoice: FirstMoveChoice = when (colorChoice) {
+            PlayerColorChoice.WHITE -> FirstMoveChoice.YOU
+            PlayerColorChoice.BLACK -> FirstMoveChoice.BOT
+            PlayerColorChoice.RANDOM -> FirstMoveChoice.RANDOM
+        }
+    ) {
+        difficulty = newDifficulty
+        selectedColorChoice = colorChoice
+        selectedFirstMoveChoice = firstMoveChoice
+        startNewGame()
+    }
+
+    fun startNewGame() {
+        botJob?.cancel()
+        botJob = null
+
+        history.clear()
+        selectedSquare = null
+        legalTargets = emptySet()
+        isBotThinking = false
+        isResigned = false
+        showGameOverDialog = false
+        pendingPromotion = null
+
+        playerSide = when (selectedColorChoice) {
+            PlayerColorChoice.WHITE -> Side.WHITE
+            PlayerColorChoice.BLACK -> Side.BLACK
+            PlayerColorChoice.RANDOM -> if (random.nextBoolean()) Side.WHITE else Side.BLACK
+        }
+        firstMover = when (selectedFirstMoveChoice) {
+            FirstMoveChoice.YOU -> playerSide
+            FirstMoveChoice.BOT -> playerSide.flip()
+            FirstMoveChoice.RANDOM -> if (random.nextBoolean()) playerSide else playerSide.flip()
+        }
+
+        board = Board()
+        if (firstMover == Side.BLACK) {
+            board.loadFromFen(BLACK_FIRST_STARTING_FEN)
+        }
+
+        publishState()
+
+        if (board.sideToMove != playerSide) {
+            triggerBotMove()
+        }
+    }
+
+    fun resignGame() {
+        if (evaluateGameStatus().isGameOver) return
+        botJob?.cancel()
+        botJob = null
+        isBotThinking = false
+        isResigned = true
+        selectedSquare = null
+        legalTargets = emptySet()
+        pendingPromotion = null
+        showGameOverDialog = true
+        publishState()
+    }
+
+    fun dismissGameOverDialog() {
+        showGameOverDialog = false
+        publishState()
+    }
+
+    internal fun loadPositionForTesting(fen: String, side: Side = Side.WHITE) {
+        botJob?.cancel()
+        botJob = null
+        board = Board()
+        board.loadFromFen(fen)
+        history.clear()
+        playerSide = side
+        firstMover = board.sideToMove
+        selectedSquare = null
+        legalTargets = emptySet()
+        isBotThinking = false
+        isResigned = false
+        showGameOverDialog = false
+        pendingPromotion = null
+        publishState()
+    }
+
+    fun onSquareTap(square: Square) {
+        val currentStatus = evaluateGameStatus()
+        if (currentStatus.isGameOver || isBotThinking || board.sideToMove != playerSide) {
+            return
+        }
+        if (pendingPromotion != null) return
+
+        val currentlySelected = selectedSquare
+        if (currentlySelected != null) {
+            if (square == currentlySelected) {
+                clearSelection()
+                return
+            }
+            if (square in legalTargets) {
+                attemptPlayerMove(currentlySelected, square)
+                return
+            }
+        }
+
+        // Otherwise try selecting a friendly piece on the tapped square
+        selectSquareIfFriendly(square)
+    }
+
+    fun onDragStart(square: Square) {
+        val currentStatus = evaluateGameStatus()
+        if (currentStatus.isGameOver || isBotThinking || board.sideToMove != playerSide) {
+            return
+        }
+        if (pendingPromotion != null) return
+        selectSquareIfFriendly(square)
+    }
+
+    fun onDragDrop(from: Square, to: Square) {
+        val currentStatus = evaluateGameStatus()
+        if (currentStatus.isGameOver || isBotThinking || board.sideToMove != playerSide) {
+            return
+        }
+        if (pendingPromotion != null) return
+
+        val matchingMoves = board.legalMoves().filter { it.from == from && it.to == to }
+        if (matchingMoves.isEmpty()) {
+            // Keep selection if user dropped on an invalid square
+            return
+        }
+        attemptPlayerMove(from, to)
+    }
+
+    fun onPromotionSelected(promotionPiece: Piece) {
+        val pending = pendingPromotion ?: return
+        pendingPromotion = null
+
+        val matchingMove = board.legalMoves().firstOrNull {
+            it.from == pending.from && it.to == pending.to && it.promotion == promotionPiece
+        }
+        if (matchingMove != null) {
+            commitMove(matchingMove)
+            val statusAfter = evaluateGameStatus()
+            if (statusAfter.isGameOver) {
+                showGameOverDialog = true
+                publishState()
+            } else {
+                publishState()
+                triggerBotMove()
+            }
+        } else {
+            publishState()
+        }
+    }
+
+    fun onPromotionDismissed() {
+        pendingPromotion = null
+        clearSelection()
+    }
+
+    fun undoLastTurn() {
+        if (isResigned) return
+        if (pendingPromotion != null) {
+            pendingPromotion = null
+        }
+
+        if (isBotThinking) {
+            botJob?.cancel()
+            botJob = null
+            isBotThinking = false
+            if (history.isNotEmpty()) {
+                undoOnePly()
+            }
+            clearSelection()
+            return
+        }
+
+        val currentStatus = evaluateGameStatus()
+        val botMovedFirst = firstMover != playerSide
+        val pliesToUndo = when {
+            board.sideToMove != playerSide && history.isNotEmpty() -> 1
+            !botMovedFirst && history.size >= 2 -> 2
+            botMovedFirst && history.size >= 3 -> 2
+            else -> 0
+        }
+
+        if (pliesToUndo == 0) return
+
+        repeat(pliesToUndo) {
+            undoOnePly()
+        }
+        if (currentStatus.isGameOver) {
+            showGameOverDialog = false
+        }
+        selectedSquare = null
+        legalTargets = emptySet()
+        publishState()
+    }
+
+    private fun selectSquareIfFriendly(square: Square) {
+        val piece = board.getPiece(square)
+        if (piece != Piece.NONE && piece.pieceSide == playerSide) {
+            val targets = board.legalMoves()
+                .asSequence()
+                .filter { it.from == square }
+                .map { it.to }
+                .toSet()
+            selectedSquare = square
+            legalTargets = targets
+        } else {
+            selectedSquare = null
+            legalTargets = emptySet()
+        }
+        publishState()
+    }
+
+    private fun clearSelection() {
+        selectedSquare = null
+        legalTargets = emptySet()
+        publishState()
+    }
+
+    private fun attemptPlayerMove(from: Square, to: Square) {
+        val matchingMoves = board.legalMoves().filter { it.from == from && it.to == to }
+        if (matchingMoves.isEmpty()) {
+            clearSelection()
+            return
+        }
+
+        if (matchingMoves.any { it.promotion != Piece.NONE }) {
+            pendingPromotion = PendingPromotion(from = from, to = to, side = playerSide)
+            selectedSquare = null
+            legalTargets = emptySet()
+            publishState()
+            return
+        }
+
+        commitMove(matchingMoves.first())
+        val statusAfter = evaluateGameStatus()
+        if (statusAfter.isGameOver) {
+            showGameOverDialog = true
+            publishState()
+        } else {
+            publishState()
+            triggerBotMove()
+        }
+    }
+
+    private fun triggerBotMove() {
+        botJob?.cancel()
+        isBotThinking = true
+        publishState()
+
+        val boardSnapshot = board.clone()
+        val activeDifficulty = difficulty
+        val currentPly = history.size
+
+        botJob = viewModelScope.launch {
+            val startMs = System.currentTimeMillis()
+            val chosenMove = withContext(engineDispatcher) {
+                engine.chooseMove(
+                    board = boardSnapshot,
+                    difficulty = activeDifficulty,
+                    plyCount = currentPly,
+                    random = random
+                )
+            }
+
+            if (enableHumanPacing) {
+                val targetDelayMs = random.nextLong(350L, 751L)
+                val elapsedMs = System.currentTimeMillis() - startMs
+                val remainingMs = targetDelayMs - elapsedMs
+                if (remainingMs > 0L) {
+                    delay(remainingMs)
+                }
+            }
+
+            isBotThinking = false
+            if (chosenMove != null && board.legalMoves().contains(chosenMove)) {
+                commitMove(chosenMove)
+                if (evaluateGameStatus().isGameOver) {
+                    showGameOverDialog = true
+                }
+            }
+            publishState()
+        }
+    }
+
+    private fun commitMove(move: Move) {
+        val movingPiece = board.getPiece(move.from)
+        val directCapture = board.getPiece(move.to)
+        val capturedPiece = when {
+            directCapture != Piece.NONE -> directCapture
+            movingPiece.pieceType == PieceType.PAWN && move.to == board.enPassant -> {
+                if (movingPiece.pieceSide == Side.WHITE) Piece.BLACK_PAWN else Piece.WHITE_PAWN
+            }
+            else -> Piece.NONE
+        }
+
+        board.doMove(move)
+        history.add(MoveRecord(move = move, capturedPiece = capturedPiece))
+        selectedSquare = null
+        legalTargets = emptySet()
+    }
+
+    private fun undoOnePly() {
+        if (history.isEmpty()) return
+        history.removeAt(history.lastIndex)
+        board.undoMove()
+    }
+
+    private fun evaluateGameStatus(): GameStatus {
+        if (isResigned) {
+            return GameStatus.Resigned(winner = playerSide.flip())
+        }
+        return when {
+            board.isMated -> GameStatus.Checkmate(winner = board.sideToMove.flip())
+            board.isStaleMate -> GameStatus.Stalemate
+            board.isRepetition -> GameStatus.DrawRepetition
+            board.isInsufficientMaterial -> GameStatus.DrawInsufficientMaterial
+            board.halfMoveCounter >= 100 -> GameStatus.DrawFiftyMove
+            else -> GameStatus.InProgress(inCheck = board.isKingAttacked)
+        }
+    }
+
+    private fun computeCanUndo(): Boolean {
+        if (isResigned) return false
+        val botMovedFirst = firstMover != playerSide
+        return when {
+            isBotThinking -> history.isNotEmpty()
+            board.sideToMove != playerSide -> history.isNotEmpty()
+            !botMovedFirst -> history.size >= 2
+            else -> history.size >= 3
+        }
+    }
+
+    private fun buildUiState(): GameUiState {
+        val piecesMap = HashMap<Square, Piece>(32)
+        for (idx in 0 until 64) {
+            val sq = Square.squareAt(idx)
+            val piece = board.getPiece(sq)
+            if (piece != Piece.NONE) {
+                piecesMap[sq] = piece
+            }
+        }
+
+        val status = evaluateGameStatus()
+        val lastRecord = history.lastOrNull()
+        val checkedKing = if (board.isKingAttacked) {
+            board.getKingSquare(board.sideToMove).takeIf { it != Square.NONE }
+        } else {
+            null
+        }
+
+        val capturedByWhite = history
+            .asSequence()
+            .map { it.capturedPiece }
+            .filter { it != Piece.NONE && it.pieceSide == Side.BLACK }
+            .sortedByDescending { Evaluator.pieceValue(it.pieceType) }
+            .toList()
+
+        val capturedByBlack = history
+            .asSequence()
+            .map { it.capturedPiece }
+            .filter { it != Piece.NONE && it.pieceSide == Side.WHITE }
+            .sortedByDescending { Evaluator.pieceValue(it.pieceType) }
+            .toList()
+
+        return GameUiState(
+            pieces = piecesMap,
+            sideToMove = board.sideToMove,
+            playerSide = playerSide,
+            selectedColorChoice = selectedColorChoice,
+            selectedFirstMoveChoice = selectedFirstMoveChoice,
+            difficulty = difficulty,
+            selectedSquare = selectedSquare,
+            legalTargets = legalTargets,
+            lastMoveFrom = lastRecord?.move?.from,
+            lastMoveTo = lastRecord?.move?.to,
+            checkedKingSquare = checkedKing,
+            isBotThinking = isBotThinking,
+            status = status,
+            showGameOverDialog = showGameOverDialog,
+            pendingPromotion = pendingPromotion,
+            capturedByWhite = capturedByWhite,
+            capturedByBlack = capturedByBlack,
+            canUndo = computeCanUndo(),
+            plyCount = history.size
+        )
+    }
+
+    private fun publishState() {
+        _uiState.value = buildUiState()
+    }
+
+    companion object {
+        private const val BLACK_FIRST_STARTING_FEN =
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1"
+
+        fun factory(context: Context): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    val book = OpeningBook.fromAssets(context.applicationContext.assets)
+                    val engine = ChessEngine(openingBook = book)
+                    return GameViewModel(engine = engine) as T
+                }
+            }
+    }
+}
