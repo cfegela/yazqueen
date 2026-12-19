@@ -16,9 +16,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         volumeControlStream = AudioManager.STREAM_MUSIC
+        val darkBlueSystemBar = Color.parseColor("#070D19")
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(Color.BLACK),
-            navigationBarStyle = SystemBarStyle.dark(Color.BLACK)
+            statusBarStyle = SystemBarStyle.dark(darkBlueSystemBar),
+            navigationBarStyle = SystemBarStyle.dark(darkBlueSystemBar)
         )
         setContent {
             MonotoneChessTheme {
