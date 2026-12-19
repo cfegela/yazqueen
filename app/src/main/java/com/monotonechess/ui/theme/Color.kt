@@ -18,6 +18,7 @@ object MonotoneColors {
     val BoardBorder = Color(0xFF333333)
     val InkPrimary = Color(0xFF111111)
     val SelectedSquare = Color(0xFFBDBDBD)
-    val LastMoveHighlight = Color(0xFFE0E0E0)
+    val LastMoveLight = Color(0xFFDCDCDC)
+    val LastMoveDark = Color(0xFFBCBCBC)
     val CheckHighlight = Color(0xFFAEAEAE)
 }

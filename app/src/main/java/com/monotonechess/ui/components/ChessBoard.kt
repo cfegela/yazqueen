@@ -1,5 +1,8 @@
 package com.monotonechess.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
@@ -38,9 +43,12 @@ import androidx.compose.ui.unit.sp
 import com.github.bhlangonijr.chesslib.Piece
 import com.github.bhlangonijr.chesslib.Side
 import com.github.bhlangonijr.chesslib.Square
+import com.monotonechess.ui.BotMoveAnimation
 import com.monotonechess.ui.theme.MonotoneColors
+import kotlin.math.PI
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 private val FILES = charArrayOf('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h')
 
@@ -58,6 +66,7 @@ fun ChessBoard(
     legalTargets: Set<Square>,
     lastMoveFrom: Square?,
     lastMoveTo: Square?,
+    botMoveAnimation: BotMoveAnimation? = null,
     checkedKingSquare: Square?,
     onSquareTap: (Square) -> Unit,
     onDragStart: (Square) -> Unit,
@@ -77,6 +86,22 @@ fun ChessBoard(
     var draggingPiece by remember { mutableStateOf<Piece?>(null) }
     var dragPointerOffset by remember { mutableStateOf(Offset.Zero) }
 
+    val botAnimProgress = remember { Animatable(1f) }
+    LaunchedEffect(botMoveAnimation?.id) {
+        if (botMoveAnimation != null) {
+            botAnimProgress.snapTo(0f)
+            botAnimProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = botMoveAnimation.durationMs,
+                    easing = FastOutSlowInEasing
+                )
+            )
+        } else {
+            botAnimProgress.snapTo(1f)
+        }
+    }
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
@@ -92,6 +117,14 @@ fun ChessBoard(
         // Dynamically scale Pecita glyph to ~75% of square width independent of system fontScale
         val pieceFontSize = with(density) { (squareSizeDp * 0.75f).toSp() }
         val draggedPieceFontSize = with(density) { (squareSizeDp * 0.88f).toSp() }
+
+        fun squareToTopLeftPx(square: Square): Offset {
+            val rankIndex = square.rank.ordinal
+            val fileIndex = square.file.ordinal
+            val col = if (isBlackBottom) 7 - fileIndex else fileIndex
+            val row = if (isBlackBottom) rankIndex else 7 - rankIndex
+            return Offset(col * squareSizePx, row * squareSizePx)
+        }
 
         fun offsetToSquare(offset: Offset): Square? {
             if (squareSizePx <= 0f) return null
@@ -186,15 +219,21 @@ fun ChessBoard(
 
                         val isLight = (rankIndex + fileIndex) % 2 != 0
                         val isSelected = square == selectedSquare
-                        val isLastMove = square == lastMoveFrom || square == lastMoveTo
+                        val isLastMove = if (botMoveAnimation != null) {
+                            square == botMoveAnimation.from
+                        } else {
+                            square == lastMoveFrom || square == lastMoveTo
+                        }
                         val isLegalTarget = square in legalTargets
                         val isCheckedKing = square == checkedKingSquare
                         val isBeingDragged = square == draggingFrom
+                        val isHiddenForBotAnimation = botMoveAnimation != null &&
+                            (square == botMoveAnimation.from || square == botMoveAnimation.rookFrom)
 
                         val squareColor = when {
                             isSelected -> MonotoneColors.SelectedSquare
                             isCheckedKing -> MonotoneColors.CheckHighlight
-                            isLastMove -> MonotoneColors.LastMoveHighlight
+                            isLastMove -> if (isLight) MonotoneColors.LastMoveLight else MonotoneColors.LastMoveDark
                             isLight -> MonotoneColors.LightSquare
                             else -> MonotoneColors.DarkSquare
                         }
@@ -273,7 +312,7 @@ fun ChessBoard(
                             }
 
                             // Piece glyph in Pecita font
-                            if (piece != Piece.NONE) {
+                            if (piece != Piece.NONE && !isHiddenForBotAnimation) {
                                 PecitaPieceText(
                                     piece = piece,
                                     fontSize = pieceFontSize,
@@ -282,6 +321,69 @@ fun ChessBoard(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Smoothly gliding bot piece(s)
+        if (botMoveAnimation != null) {
+            val progress = botAnimProgress.value.coerceIn(0f, 1f)
+            val liftScale = 1f + 0.14f * sin(progress * PI).toFloat()
+
+            val fromOffset = squareToTopLeftPx(botMoveAnimation.from)
+            val toOffset = squareToTopLeftPx(botMoveAnimation.to)
+            val currentX = fromOffset.x + (toOffset.x - fromOffset.x) * progress
+            val currentY = fromOffset.y + (toOffset.y - fromOffset.y) * progress
+
+            Box(
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            x = currentX.roundToInt(),
+                            y = currentY.roundToInt()
+                        )
+                    }
+                    .size(squareSizeDp)
+                    .graphicsLayer {
+                        scaleX = liftScale
+                        scaleY = liftScale
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                PecitaPieceText(
+                    piece = botMoveAnimation.movingPiece,
+                    fontSize = pieceFontSize
+                )
+            }
+
+            // Simultaneous rook glide when castling
+            val rookFrom = botMoveAnimation.rookFrom
+            val rookTo = botMoveAnimation.rookTo
+            val rookPiece = botMoveAnimation.rookPiece
+            if (rookFrom != null && rookTo != null && rookPiece != null) {
+                val rookStart = squareToTopLeftPx(rookFrom)
+                val rookEnd = squareToTopLeftPx(rookTo)
+                val rookX = rookStart.x + (rookEnd.x - rookStart.x) * progress
+                val rookY = rookStart.y + (rookEnd.y - rookStart.y) * progress
+                Box(
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                x = rookX.roundToInt(),
+                                y = rookY.roundToInt()
+                            )
+                        }
+                        .size(squareSizeDp)
+                        .graphicsLayer {
+                            scaleX = liftScale
+                            scaleY = liftScale
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    PecitaPieceText(
+                        piece = rookPiece,
+                        fontSize = pieceFontSize
+                    )
                 }
             }
         }

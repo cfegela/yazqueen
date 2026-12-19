@@ -125,6 +125,7 @@ fun GameScreen(
                 legalTargets = uiState.legalTargets,
                 lastMoveFrom = uiState.lastMoveFrom,
                 lastMoveTo = uiState.lastMoveTo,
+                botMoveAnimation = uiState.botMoveAnimation,
                 checkedKingSquare = uiState.checkedKingSquare,
                 onSquareTap = viewModel::onSquareTap,
                 onDragStart = viewModel::onDragStart,

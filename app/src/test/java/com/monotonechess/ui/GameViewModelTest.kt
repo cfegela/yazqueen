@@ -10,6 +10,7 @@ import com.monotonechess.engine.DifficultyLevel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -17,6 +18,8 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -282,5 +285,72 @@ class GameViewModelTest {
         vm.onSquareTap(Square.E1)
         vm.onSquareTap(Square.E8)
         assertEquals(MoveSoundEffect.CHECK, recorder.played.last())
+    }
+
+    @Test
+    fun `bot move waits before animating, animates glide, then commits move with sound and notation`() = runTest(testDispatcher) {
+        val recorder = RecordingMoveSoundPlayer()
+        val vm = GameViewModel(
+            engine = ChessEngine(),
+            soundPlayer = recorder,
+            engineDispatcher = testDispatcher,
+            enableHumanPacing = true,
+            random = Random(42)
+        )
+        vm.setDifficulty(DifficultyLevel.ELO_400)
+
+        vm.onSquareTap(Square.E2)
+        vm.onSquareTap(Square.E4)
+
+        // Immediately after player move: 1 ply committed, bot thinking, animation not started yet
+        assertEquals(1, vm.uiState.value.plyCount)
+        assertTrue(vm.uiState.value.isBotThinking)
+        assertNull(vm.uiState.value.botMoveAnimation)
+        assertEquals(1, recorder.played.size)
+
+        // Advance past bot think delay into the animation glide window
+        advanceTimeBy(GameViewModel.BOT_MAX_THINK_DELAY_MS + 50L)
+        assertEquals(1, vm.uiState.value.plyCount)
+        val anim = vm.uiState.value.botMoveAnimation
+        assertNotNull(anim)
+        assertEquals(Side.BLACK, anim!!.movingPiece.pieceSide)
+        assertEquals(1, recorder.played.size)
+
+        // Advance until animation lands and commits
+        advanceUntilIdle()
+        assertEquals(2, vm.uiState.value.plyCount)
+        assertFalse(vm.uiState.value.isBotThinking)
+        assertNull(vm.uiState.value.botMoveAnimation)
+        assertEquals(anim.from, vm.uiState.value.lastMoveFrom)
+        assertEquals(anim.to, vm.uiState.value.lastMoveTo)
+        assertEquals(
+            "${anim.from.value().lowercase()} \u2192 ${anim.to.value().lowercase()}",
+            vm.uiState.value.statusText
+        )
+        assertEquals(2, recorder.played.size)
+    }
+
+    @Test
+    fun `undo during bot animation cancels animation and reverts player move`() = runTest(testDispatcher) {
+        val vm = GameViewModel(
+            engine = ChessEngine(),
+            engineDispatcher = testDispatcher,
+            enableHumanPacing = true,
+            random = Random(42)
+        )
+        vm.setDifficulty(DifficultyLevel.ELO_400)
+
+        vm.onSquareTap(Square.E2)
+        vm.onSquareTap(Square.E4)
+        advanceTimeBy(GameViewModel.BOT_MAX_THINK_DELAY_MS + 50L)
+        assertNotNull(vm.uiState.value.botMoveAnimation)
+
+        vm.undoLastTurn()
+        advanceUntilIdle()
+
+        assertEquals(0, vm.uiState.value.plyCount)
+        assertNull(vm.uiState.value.botMoveAnimation)
+        assertFalse(vm.uiState.value.isBotThinking)
+        assertEquals(Piece.WHITE_PAWN, vm.uiState.value.pieces[Square.E2])
     }
 }

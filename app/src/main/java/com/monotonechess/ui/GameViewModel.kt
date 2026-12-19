@@ -60,6 +60,17 @@ data class PendingPromotion(
     val side: Side
 )
 
+data class BotMoveAnimation(
+    val id: Int,
+    val from: Square,
+    val to: Square,
+    val movingPiece: Piece,
+    val rookFrom: Square? = null,
+    val rookTo: Square? = null,
+    val rookPiece: Piece? = null,
+    val durationMs: Int = GameViewModel.BOT_MOVE_ANIMATION_DURATION_MS
+)
+
 data class GameUiState(
     val pieces: Map<Square, Piece> = emptyMap(),
     val sideToMove: Side = Side.WHITE,
@@ -71,6 +82,7 @@ data class GameUiState(
     val legalTargets: Set<Square> = emptySet(),
     val lastMoveFrom: Square? = null,
     val lastMoveTo: Square? = null,
+    val botMoveAnimation: BotMoveAnimation? = null,
     val checkedKingSquare: Square? = null,
     val isBotThinking: Boolean = false,
     val status: GameStatus = GameStatus.InProgress(false),
@@ -82,7 +94,7 @@ data class GameUiState(
     val plyCount: Int = 0
 ) {
     val isPlayerTurn: Boolean
-        get() = !status.isGameOver && !isBotThinking && sideToMove == playerSide
+        get() = !status.isGameOver && !isBotThinking && botMoveAnimation == null && sideToMove == playerSide
 
     val statusText: String
         get() = when (val s = status) {
@@ -95,9 +107,15 @@ data class GameUiState(
             GameStatus.DrawInsufficientMaterial -> "Draw — Insufficient material"
             GameStatus.DrawFiftyMove -> "Draw — 50-move rule"
             is GameStatus.InProgress -> when {
-                isBotThinking -> "Thinking..."
+                isBotThinking || botMoveAnimation != null -> "Thinking..."
                 s.inCheck -> "Check"
-                sideToMove == playerSide -> ""
+                sideToMove == playerSide -> {
+                    if (lastMoveFrom != null && lastMoveTo != null) {
+                        "${lastMoveFrom.value().lowercase()} \u2192 ${lastMoveTo.value().lowercase()}"
+                    } else {
+                        ""
+                    }
+                }
                 else -> "Thinking..."
             }
         }
@@ -128,6 +146,8 @@ class GameViewModel(
     private var selectedSquare: Square? = null
     private var legalTargets: Set<Square> = emptySet()
     private var isBotThinking: Boolean = false
+    private var botMoveAnimation: BotMoveAnimation? = null
+    private var nextAnimationId: Int = 0
     private var showGameOverDialog: Boolean = false
     private var pendingPromotion: PendingPromotion? = null
 
@@ -173,6 +193,7 @@ class GameViewModel(
         selectedSquare = null
         legalTargets = emptySet()
         isBotThinking = false
+        botMoveAnimation = null
         showGameOverDialog = false
         pendingPromotion = null
 
@@ -215,6 +236,7 @@ class GameViewModel(
         selectedSquare = null
         legalTargets = emptySet()
         isBotThinking = false
+        botMoveAnimation = null
         showGameOverDialog = false
         pendingPromotion = null
         publishState()
@@ -299,10 +321,11 @@ class GameViewModel(
             pendingPromotion = null
         }
 
-        if (isBotThinking) {
+        if (isBotThinking || botMoveAnimation != null) {
             botJob?.cancel()
             botJob = null
             isBotThinking = false
+            botMoveAnimation = null
             if (history.isNotEmpty()) {
                 undoOnePly()
             }
@@ -383,6 +406,7 @@ class GameViewModel(
 
     private fun triggerBotMove() {
         botJob?.cancel()
+        botMoveAnimation = null
         isBotThinking = true
         publishState()
 
@@ -402,7 +426,7 @@ class GameViewModel(
             }
 
             if (enableHumanPacing) {
-                val targetDelayMs = random.nextLong(350L, 751L)
+                val targetDelayMs = random.nextLong(BOT_MIN_THINK_DELAY_MS, BOT_MAX_THINK_DELAY_MS + 1L)
                 val elapsedMs = System.currentTimeMillis() - startMs
                 val remainingMs = targetDelayMs - elapsedMs
                 if (remainingMs > 0L) {
@@ -410,15 +434,76 @@ class GameViewModel(
                 }
             }
 
-            isBotThinking = false
             if (chosenMove != null && board.legalMoves().contains(chosenMove)) {
+                if (enableHumanPacing) {
+                    botMoveAnimation = buildBotMoveAnimation(chosenMove)
+                    publishState()
+                    delay(BOT_MOVE_ANIMATION_DURATION_MS.toLong() + BOT_MOVE_ANIMATION_SETTLE_MS)
+                }
+
+                botMoveAnimation = null
+                isBotThinking = false
                 commitMove(chosenMove)
-                if (evaluateGameStatus().isGameOver) {
+                val isOver = evaluateGameStatus().isGameOver
+                if (isOver && enableHumanPacing) {
+                    publishState()
+                    delay(GAME_OVER_DIALOG_DELAY_MS)
+                    showGameOverDialog = true
+                } else if (isOver) {
                     showGameOverDialog = true
                 }
+            } else {
+                botMoveAnimation = null
+                isBotThinking = false
             }
             publishState()
         }
+    }
+
+    private fun buildBotMoveAnimation(move: Move): BotMoveAnimation {
+        val movingPiece = board.getPiece(move.from)
+        val isCastle = movingPiece.pieceType == PieceType.KING &&
+            abs(move.from.file.ordinal - move.to.file.ordinal) == 2
+        var rookFrom: Square? = null
+        var rookTo: Square? = null
+        var rookPiece: Piece? = null
+
+        if (isCastle) {
+            when (move.to) {
+                Square.G1 -> {
+                    rookFrom = Square.H1
+                    rookTo = Square.F1
+                    rookPiece = Piece.WHITE_ROOK
+                }
+                Square.C1 -> {
+                    rookFrom = Square.A1
+                    rookTo = Square.D1
+                    rookPiece = Piece.WHITE_ROOK
+                }
+                Square.G8 -> {
+                    rookFrom = Square.H8
+                    rookTo = Square.F8
+                    rookPiece = Piece.BLACK_ROOK
+                }
+                Square.C8 -> {
+                    rookFrom = Square.A8
+                    rookTo = Square.D8
+                    rookPiece = Piece.BLACK_ROOK
+                }
+                else -> Unit
+            }
+        }
+
+        return BotMoveAnimation(
+            id = ++nextAnimationId,
+            from = move.from,
+            to = move.to,
+            movingPiece = movingPiece,
+            rookFrom = rookFrom,
+            rookTo = rookTo,
+            rookPiece = rookPiece,
+            durationMs = BOT_MOVE_ANIMATION_DURATION_MS
+        )
     }
 
     private fun commitMove(move: Move) {
@@ -525,6 +610,7 @@ class GameViewModel(
             legalTargets = legalTargets,
             lastMoveFrom = lastRecord?.move?.from,
             lastMoveTo = lastRecord?.move?.to,
+            botMoveAnimation = botMoveAnimation,
             checkedKingSquare = checkedKing,
             isBotThinking = isBotThinking,
             status = status,
@@ -544,6 +630,11 @@ class GameViewModel(
     companion object {
         private const val BLACK_FIRST_STARTING_FEN =
             "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1"
+        internal const val BOT_MIN_THINK_DELAY_MS = 700L
+        internal const val BOT_MAX_THINK_DELAY_MS = 1050L
+        internal const val BOT_MOVE_ANIMATION_DURATION_MS = 360
+        internal const val BOT_MOVE_ANIMATION_SETTLE_MS = 25L
+        internal const val GAME_OVER_DIALOG_DELAY_MS = 450L
 
         fun factory(context: Context): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
