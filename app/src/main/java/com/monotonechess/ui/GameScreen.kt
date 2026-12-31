@@ -70,8 +70,7 @@ fun GameScreen(
             .fillMaxSize()
             .background(MonotoneColors.AppBackground)
             .safeDrawingPadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.SpaceBetween
+            .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
         // Minimalist Top Bar: Queen icon + "Yazqueen" title in Pecita + Settings icon
         Row(
@@ -117,7 +116,9 @@ fun GameScreen(
             }
         }
 
-        // Center: Captured strip (top side), Chessboard, Captured strip (bottom side)
+        Spacer(modifier = Modifier.weight(0.4f))
+
+        // Board area: Captured strip (top side), Chessboard, Captured strip (bottom side)
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.Center
@@ -150,6 +151,8 @@ fun GameScreen(
             Spacer(modifier = Modifier.height(6.dp))
             CapturedPiecesStrip(capturedPieces = bottomCaptured)
         }
+
+        Spacer(modifier = Modifier.weight(1f))
 
         // Bottom Controls: Resign flag (or New Game refresh once finished), Status text, and Undo icon
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -214,7 +217,7 @@ fun GameScreen(
             currentFirstMoveChoice = uiState.selectedFirstMoveChoice,
             onConfirm = { newDifficulty, colorChoice, firstMoveChoice ->
                 showSettingsDialog = false
-                viewModel.updateGameSettings(newDifficulty, colorChoice, firstMoveChoice)
+                viewModel.startNewGame(newDifficulty, colorChoice, firstMoveChoice)
             },
             onDismiss = { showSettingsDialog = false }
         )

@@ -17,9 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,11 +33,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.github.bhlangonijr.chesslib.Piece
 import com.github.bhlangonijr.chesslib.Side
 import com.github.bhlangonijr.chesslib.Square
@@ -49,8 +44,6 @@ import kotlin.math.PI
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
-
-private val FILES = charArrayOf('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h')
 
 private fun squareAt(rankIndex: Int, fileIndex: Int): Square {
     // chesslib Square ordinals: 0 = A1 .. 7 = H1, 8 = A2 .. 63 = H8
@@ -297,32 +290,6 @@ fun ChessBoard(
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
-                            // Subtle edge coordinates (rank on left edge, file on bottom edge)
-                            if (col == 0) {
-                                Text(
-                                    text = (rankIndex + 1).toString(),
-                                    fontSize = 9.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MonotoneColors.InkPrimary.copy(alpha = 0.45f),
-                                    modifier = Modifier
-                                        .align(Alignment.TopStart)
-                                        .padding(start = 2.dp, top = 1.dp)
-                                )
-                            }
-                            if (row == 7) {
-                                Text(
-                                    text = FILES[fileIndex].toString(),
-                                    fontSize = 9.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MonotoneColors.InkPrimary.copy(alpha = 0.45f),
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .padding(end = 2.dp, bottom = 1.dp)
-                                )
-                            }
-
                             // Monotone check indicator ring around checked king
                             if (isCheckedKing) {
                                 Canvas(modifier = Modifier.fillMaxSize()) {

@@ -181,18 +181,6 @@ class GameViewModel(
         startNewGame()
     }
 
-    fun updateGameSettings(
-        newDifficulty: DifficultyLevel,
-        colorChoice: PlayerColorChoice,
-        firstMoveChoice: FirstMoveChoice
-    ) {
-        difficulty = newDifficulty
-        selectedColorChoice = colorChoice
-        selectedFirstMoveChoice = firstMoveChoice
-        persistSettings()
-        publishState()
-    }
-
     fun startNewGame(
         newDifficulty: DifficultyLevel,
         colorChoice: PlayerColorChoice,

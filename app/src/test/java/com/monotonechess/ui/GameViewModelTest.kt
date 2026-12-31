@@ -451,7 +451,7 @@ class GameViewModelTest {
     }
 
     @Test
-    fun `updating settings preserves current game and applies on next startNewGame`() = runTest(testDispatcher) {
+    fun `saving settings via startNewGame immediately starts a new game with those settings`() = runTest(testDispatcher) {
         val vm = GameViewModel(
             engine = ChessEngine(),
             engineDispatcher = testDispatcher,
@@ -467,21 +467,16 @@ class GameViewModelTest {
         assertEquals(2, vm.uiState.value.plyCount)
         assertEquals(Side.WHITE, vm.uiState.value.playerSide)
 
-        // Update settings for future new games without resetting the active board
-        vm.updateGameSettings(
+        // Saving settings immediately starts a fresh game with the selected configuration
+        vm.startNewGame(
             newDifficulty = DifficultyLevel.ELO_700,
             colorChoice = PlayerColorChoice.BLACK,
             firstMoveChoice = FirstMoveChoice.BOT
         )
-        assertEquals(2, vm.uiState.value.plyCount)
-        assertEquals(Side.WHITE, vm.uiState.value.playerSide)
+        advanceUntilIdle()
         assertEquals(DifficultyLevel.ELO_700, vm.uiState.value.difficulty)
         assertEquals(PlayerColorChoice.BLACK, vm.uiState.value.selectedColorChoice)
         assertEquals(FirstMoveChoice.BOT, vm.uiState.value.selectedFirstMoveChoice)
-
-        // New Game immediately starts a fresh game using the saved settings
-        vm.startNewGame()
-        advanceUntilIdle()
         assertEquals(Side.BLACK, vm.uiState.value.playerSide)
         assertEquals(1, vm.uiState.value.plyCount)
         assertEquals(Side.BLACK, vm.uiState.value.sideToMove)
@@ -498,11 +493,12 @@ class GameViewModelTest {
             enableHumanPacing = false,
             random = Random(42)
         )
-        firstVm.updateGameSettings(
+        firstVm.startNewGame(
             newDifficulty = DifficultyLevel.ELO_650,
             colorChoice = PlayerColorChoice.BLACK,
             firstMoveChoice = FirstMoveChoice.BOT
         )
+        advanceUntilIdle()
 
         // Simulate an app restart with a fresh ViewModel reading from the same store
         val restartedVm = GameViewModel(
